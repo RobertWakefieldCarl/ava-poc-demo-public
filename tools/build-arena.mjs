@@ -18,8 +18,9 @@ const SRC = path.dirname(HERE);
 const NAME = 'ava-poc-demo';
 const OUT = path.join(SRC, 'arena', NAME);
 
+// Arena rejects a bare number here, so the frontmatter quotes it; the quotes are not the version.
 const VERSION = (fs.readFileSync(path.join(SRC, 'SKILL.md'), 'utf8')
-  .match(/^\s*version:\s*(.+)$/m) || [])[1]?.trim();
+  .match(/^\s*version:\s*["']?([^"'\s]+)["']?\s*$/m) || [])[1];
 if (!VERSION) throw new Error('no version in the SKILL.md frontmatter');
 
 /**
@@ -169,6 +170,11 @@ echo "The voice channel needs an ElevenLabs key: node credentials.mjs set eleven
 `,
 };
 for (const [base, text] of Object.entries(install)) fs.writeFileSync(path.join(OUT, base), text);
+
+// The Arena catalog card. It sits in the package root but is deliberately absent from the
+// manifest: the packager reads it to write the library description beside the zip, and shipping
+// it inside the zip as well would put marketing prose in an installed skill folder.
+fs.copyFileSync(path.join(SRC, 'tools/library-description.md'), path.join(OUT, 'library-description.md'));
 
 const manifest = {
   name: NAME,

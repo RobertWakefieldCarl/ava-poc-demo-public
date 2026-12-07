@@ -9,8 +9,8 @@ description: >-
   walkthrough of an AVA built with the ava-* and axl-* skills.
 disable-model-invocation: true
 metadata:
-  version: 1.0.0
-  author: Stern (custom)
+  version: "1.0.0"
+  author: "Stern (custom)"
 compatibility: >-
   Node.js 22+. Playwright (for the customer page capture). user-ava-harness MCP for the
   cicero_* recording tools. ffmpeg for the voice channel. Reads .ava-lifecycle/<slug>/ and writes
