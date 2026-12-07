@@ -357,7 +357,7 @@ async function main() {
     if (!value) {
       fail(
         'no ElevenLabs API key available, and this run needs to synthesize new speech.\n' +
-          '  Store it once, in the OS keystore:\n' +
+          '  Store it once, in the OS keystore.\n' +
           '    node "<SkillDir>/scripts/credentials.mjs" set elevenlabs\n' +
           '  Or set ELEVENLABS_API_KEY in the environment for a one-off.',
         78

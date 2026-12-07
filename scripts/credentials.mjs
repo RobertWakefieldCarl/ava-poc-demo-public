@@ -134,7 +134,7 @@ async function main() {
     if (!fs.existsSync(file)) {
       console.error(
         `credentials: no sealed key at ${file}.\n` +
-          '  This copy of the skill was distributed without a team key — store your own:\n' +
+          '  This copy of the skill was distributed without a team key — store your own.\n' +
           `    node credentials.mjs set ${name}`
       );
       process.exit(66);

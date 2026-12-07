@@ -15,3 +15,6 @@ node_modules/
 poc-demo/
 voice-build/
 frames/
+
+# Generated Arena staging tree; the zip in dist/ is the artifact.
+arena/
