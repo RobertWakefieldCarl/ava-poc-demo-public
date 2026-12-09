@@ -11,22 +11,26 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { setSecret, getSecret, clearSecret, backendName, seal, unseal } from './lib/secrets.mjs';
+import {
+  setSecret, getSecret, clearSecret, backendName, seal, unseal, readSecretLine,
+} from './lib/secrets.mjs';
+import { PROVIDERS } from './lib/tts.mjs';
 
 const SKILL_DIR = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const sealedPath = (name) => path.join(SKILL_DIR, 'secrets', `${name}.sealed.json`);
 /** Set this to bootstrap without an interactive prompt (CI, scripted installs). */
 const PASSPHRASE_ENV = 'AVA_POC_DEMO_PASSPHRASE';
 
-/** Secrets this skill knows about, and the environment variable that overrides each. */
-const KNOWN = {
-  elevenlabs: {
-    envVar: 'ELEVENLABS_API_KEY',
-    label: 'ElevenLabs API key (voice synthesis for the call video)',
-  },
-};
+/**
+ * Secrets this skill knows about, and the environment variable that overrides each. Read from
+ * the speech-engine registry rather than listed here, so adding an engine cannot leave its key
+ * unmanageable from this command.
+ */
+const KNOWN = Object.fromEntries(
+  Object.values(PROVIDERS).flatMap((p) =>
+    p.secrets.map((s) => [s.name, { envVar: s.env, label: `${s.label} (${p.label})` }]))
+);
 
 const USAGE = `
 Usage: node credentials.mjs <command> [name]
@@ -39,7 +43,8 @@ Usage: node credentials.mjs <command> [name]
                     This is the one command a new team member runs.
   seal [name]       Maintainer only: seal the stored key for distribution.
 
-Names: ${Object.keys(KNOWN).join(', ')}   (default: elevenlabs)
+Names (one per speech engine credential; default: elevenlabs)
+${Object.entries(KNOWN).map(([k, m]) => `  ${k.padEnd(22)} ${m.label}`).join('\n')}
 
 Examples
   node credentials.mjs bootstrap               # new team member, after cloning
@@ -47,37 +52,6 @@ Examples
   "sk_..." | node credentials.mjs set          # piped, e.g. from a password manager
   node credentials.mjs status
 `;
-
-// Piped stdin can only be drained once, but `seal` asks twice. Buffer the whole stream on the
-// first read and hand out one line per call thereafter.
-let pipedLines = null;
-
-async function drainStdin() {
-  const chunks = [];
-  for await (const chunk of process.stdin) chunks.push(chunk);
-  return Buffer.concat(chunks).toString('utf8').split(/\r?\n/);
-}
-
-/** Read one line from stdin, hiding it when there is a terminal attached. */
-async function readSecretLine(prompt) {
-  if (!process.stdin.isTTY) {
-    if (!pipedLines) pipedLines = await drainStdin();
-    return (pipedLines.shift() ?? '').trim();
-  }
-
-  return new Promise((resolve) => {
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: true });
-    // Swallow the echoed characters so the key never appears on screen or in a scrollback buffer.
-    const onData = () => { readline.clearLine(process.stdout, 0); readline.cursorTo(process.stdout, 0); process.stdout.write(prompt); };
-    process.stdin.on('data', onData);
-    rl.question(prompt, (answer) => {
-      process.stdin.off('data', onData);
-      rl.close();
-      process.stdout.write('\n');
-      resolve(answer.trim());
-    });
-  });
-}
 
 /** Show enough to recognise a key, never enough to use it. */
 const fingerprint = (v) => `${v.slice(0, 6)}…${v.slice(-4)} (${v.length} chars)`;
@@ -101,6 +75,9 @@ async function main() {
 
   if (command === 'status') {
     console.log(`credentials: stored by ${backendName()}`);
+    // Width from the longest name present, so the second column stays aligned as engines are added.
+    const w = Math.max(...Object.keys(KNOWN).map((k) => k.length));
+    const pad = (s) => String(s).padEnd(w);
     for (const [key, meta] of Object.entries(KNOWN)) {
       const env = process.env[meta.envVar];
       const stored = getSecret(key);
@@ -110,7 +87,7 @@ async function main() {
           ? 'keystore'
           : 'not set';
       const value = env || stored;
-      console.log(`  ${key.padEnd(12)} ${where}${value ? ` · ${fingerprint(value.trim())}` : ''}`);
+      console.log(`  ${pad(key)} ${where}${value ? ` · ${fingerprint(value.trim())}` : ''}`);
 
       // A sealed key shipped with the skill is the usual way a new machine gets set up.
       const file = sealedPath(key);
@@ -118,12 +95,12 @@ async function main() {
         const s = JSON.parse(fs.readFileSync(file, 'utf8'));
         const same = value && s.fingerprint === createFingerprint(value.trim());
         console.log(
-          `  ${''.padEnd(12)} sealed team key available (sealed ${s.sealedAt.slice(0, 10)})` +
+          `  ${pad('')} sealed team key available (sealed ${s.sealedAt.slice(0, 10)})` +
             `${value ? (same ? ' — matches the installed key' : ' — DIFFERENT from the installed key') : ''}`
         );
-        if (!value) console.log(`  ${''.padEnd(12)} run: node credentials.mjs bootstrap ${key}`);
+        if (!value) console.log(`  ${pad('')} run: node credentials.mjs bootstrap ${key}`);
       } else if (!value) {
-        console.log(`  ${''.padEnd(12)} run: node credentials.mjs set ${key}`);
+        console.log(`  ${pad('')} run: node credentials.mjs set ${key}`);
       }
     }
     return;

@@ -1,6 +1,6 @@
 ---
 name: ava-poc-demo
-description: Records a conversation against a published AVA and renders it as a branded customer demo page and a narrated call video. Voice channel requires your own ElevenLabs API key.
+description: Records a conversation against a published AVA and renders it as a branded customer demo page and a narrated call video. Voice channel requires your own text-to-speech key — ElevenLabs, AWS, Google, Cartesia, Deepgram or Azure.
 ---
 
 ## Purpose
@@ -41,15 +41,23 @@ speaker in both channels and can route a single call through more than one AVA.
 - A **published** AVA (TestReady or ProductionReady) reachable through the AVA Harness MCP server
 - Playwright with Chromium, for page capture, frame rendering and verification
 - ffmpeg on PATH, for the voice channel
-- **An ElevenLabs API key for the voice channel.** The call audio is synthesized with ElevenLabs
-  text-to-speech; there is no offline fallback and the package ships no key. You supply your own
-  from your ElevenLabs account and store it once in the operating system keystore with
-  `node credentials.mjs set elevenlabs`. It is never written into the skill folder, a `.env`, or
-  any demo output. Synthesis consumes credits on your own account; lines are cached so an edit
-  only re-speaks what changed, and a dry run reports the character count before anything is spent.
+- **A text-to-speech API key for the voice channel.** The call audio is synthesized; there is no
+  offline fallback and the package ships no key. Six engines are supported and you bring your own
+  account for whichever you pick: **ElevenLabs** (default), **AWS Polly generative**,
+  **Google Cloud TTS Chirp 3 HD**, **Cartesia Sonic**, **Deepgram Aura** and
+  **Microsoft Azure Speech**. AWS and Azure also need a region. Keys are stored once in the
+  operating system keystore with `node credentials.mjs set <name>`, and the skill asks for a
+  missing one rather than failing silently. A key is never written into the skill folder, a
+  `.env`, a command line, or any demo output. Synthesis consumes credits on your own account;
+  lines are cached so an edit only re-speaks what changed, and a dry run reports the character
+  count before anything is spent.
 
-Without an ElevenLabs key the skill still builds the digital channel, and says which prerequisite
-was missing rather than silently dropping the video.
+Voices are chosen rather than defaulted: `pick-voices.mjs suggest` ranks the engine's catalog
+against the persona of each speaker in the call, so the facilitator picks the agent, caller,
+Navigator and live-agent voices deliberately.
+
+Without a speech-engine key the skill still builds the digital channel, and says which
+prerequisite was missing rather than silently dropping the video.
 
 ## Compliance notes
 

@@ -58,25 +58,43 @@ through more than one AVA.
 
 ## Requirements
 
-**An ElevenLabs API key is required for the voice channel.** The spoken call audio is synthesized
-with ElevenLabs text-to-speech; there is no offline fallback and no bundled key. Without one, the
-skill still builds the digital channel and will tell you the voice channel was dropped for a
-missing prerequisite rather than silently skipping it.
+**A text-to-speech API key is required for the voice channel.** The spoken call audio is
+synthesized; there is no offline fallback and the package bundles no key. Without one, the skill
+still builds the digital channel and will tell you the voice channel was dropped for a missing
+prerequisite rather than silently skipping it.
 
-Supply your own key from your ElevenLabs account and store it once in the operating system's
-keystore — DPAPI on Windows, Keychain on macOS, libsecret on Linux:
+Six engines are supported, and you bring your own account for whichever you choose:
+
+| `voice.tts.provider` | Engine | Credential |
+|---|---|---|
+| `elevenlabs` *(default)* | ElevenLabs | API key |
+| `aws` | Amazon Polly, generative engine | Access key ID, secret access key, region |
+| `google` | Google Cloud TTS, Chirp 3 HD | API key with the Text-to-Speech API enabled |
+| `cartesia` | Cartesia Sonic | API key |
+| `deepgram` | Deepgram Aura | API key |
+| `azure` | Microsoft Azure Speech, DragonHD | Resource key and region |
+
+Store the key once in the operating system's keystore — DPAPI on Windows, Keychain on macOS,
+libsecret on Linux:
 
 ```bash
+node pick-voices.mjs engines        # what is supported, and what is configured here
 node credentials.mjs set elevenlabs
 node credentials.mjs status
 ```
 
 The key is read from the keystore at render time. It is never written into the skill folder, a
-`.env` file, or any demo output, and `status` reports it as a fingerprint rather than a usable
-value. Voice synthesis consumes ElevenLabs credits against your own account; a typical
-three-minute demo call is a few thousand characters, synthesized lines are cached per line so
-re-running after an edit only re-speaks what changed, and `--dry-run` reports the character count
-before anything is spent.
+`.env` file, a command line, or any demo output, and `status` reports it as a fingerprint rather
+than a usable value. When a key is missing the skill asks for it at the terminal and stores it,
+or prints the exact command when nothing is attached to ask at.
+
+Synthesis consumes credits on your own account; a typical three-minute demo call is a few
+thousand characters, lines are cached individually so re-running after an edit only re-speaks
+what changed, and `--dry-run` reports the character count before anything is spent.
+
+Choosing the voices is a conversation, not a default: `pick-voices.mjs suggest` ranks the chosen
+engine's catalog against the persona for each speaker in the call and shows what the recording
+already asks for, so the facilitator picks deliberately.
 
 Everything else:
 
@@ -87,7 +105,7 @@ Everything else:
 | A **published** AVA (TestReady or ProductionReady) | Recording — an unpublished agent cannot be driven |
 | Playwright with Chromium | Capturing the customer page, rendering video frames, verification |
 | ffmpeg on PATH | Encoding the call video |
-| ElevenLabs API key | **Voice channel only — see above** |
+| A speech-engine API key | **Voice channel only — see above** |
 
 Behind a TLS-intercepting corporate proxy, set `NODE_OPTIONS=--use-system-ca`.
 
@@ -117,5 +135,5 @@ powershell -File install.ps1 -DestinationRoot <your-skills-folder>/ava-poc-demo
 DESTINATION_ROOT=<your-skills-folder>/ava-poc-demo ./install.sh
 ```
 
-Then store an ElevenLabs key as shown above if you want the voice channel, and start a session in
-your IDE with "build a POC demo for <customer>".
+Then store a speech-engine key as shown above if you want the voice channel, and start a session
+in your IDE with "build a POC demo for <customer>".

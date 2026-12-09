@@ -124,10 +124,20 @@
   ],
   "voice": {
     "_comment": "Set format, phoneNumber, callerName and tts; build-voice-video.mjs writes the rest.",
+    "_tts_comment": [
+      "provider is one of elevenlabs (default), aws, google, cartesia, deepgram, azure. Voices are",
+      "a name or the engine's own id — run pick-voices.mjs suggest to choose. aws and azure also",
+      "take a region here. Never put an API key in this file; it belongs in the OS keystore."
+    ],
     "tts": {
+      "provider": "elevenlabs",
       "agentVoice": "Rachel",
       "callerVoice": "Adam",
       "model": "eleven_v4_turbo"
+    },
+    "_persona_comment": "Optional. Describes a speaker so pick-voices can suggest, instead of naming a voice.",
+    "persona": {
+      "agent": { "gender": "female", "locale": "american", "style": "calm, reassuring" }
     },
     "source": "transcript",
     "videoFile": "assets/call-demo.mp4",

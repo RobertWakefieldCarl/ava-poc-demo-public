@@ -9,26 +9,28 @@
  * to end with deliberate gaps. That means no diarization, no silence tightening, and an identity
  * time map — fwd() in the render engine stays a no-op and the rest of the engine is unchanged.
  *
- * Audio is requested as raw PCM so the whole pipeline runs in Node with no ffmpeg dependency.
- * Some ElevenLabs plans refuse PCM output, in which case we fall back to MP3 and decode with
- * ffmpeg (which the render step needs anyway).
+ * Which engine speaks it is a choice — ElevenLabs, AWS, Google, Cartesia, Deepgram or Azure —
+ * and lib/tts.mjs hides the differences. Audio is requested as raw PCM wherever an engine offers
+ * it so the pipeline runs in Node alone; the ones that only emit a container are decoded with
+ * ffmpeg, which the render step needs anyway.
  *
  * Outputs into <voice-build>/:
  *   call-mix.wav   24 kHz mono, the audio bed for the video
  *   data.js        window.DATA = { segs, map, env, callDur } for the render engine
- *   lines/*.pcm    per-line cache keyed by text+voice+model, so re-runs cost nothing
+ *   lines/*.pcm    per-line cache keyed by engine+text+voice+model, so re-runs cost nothing
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { execFileSync } from 'node:child_process';
-import { resolveSecret } from '../lib/secrets.mjs';
 import { stripVoiceTags } from '../lib/voice-tags.mjs';
+import {
+  getProvider, PROVIDER_IDS, resolveConfig, promptForMissing, credentialHelp,
+  suggestVoices, toPcm, DEFAULT_SAMPLE_RATE,
+} from '../lib/tts.mjs';
 
-const SAMPLE_RATE = 24000;
+const SAMPLE_RATE = DEFAULT_SAMPLE_RATE;
 const FPS = 30;
-const API = 'https://api.elevenlabs.io/v1';
 
 /** Gaps between turns, in seconds. Speaker changes need more air than a continuation. */
 const GAP_TURNAROUND = 0.45;
@@ -43,15 +45,17 @@ Usage: node synth-call.mjs --recording <recording.json> [options]
 
   --recording <file>   The demo recording to speak (required)
   --out-dir <dir>      Build folder (default: <recording dir>/voice-build)
-  --agent-voice <v>    ElevenLabs voice name or id for the AVA
-  --caller-voice <v>   ElevenLabs voice name or id for the caller
+  --provider <id>      Speech engine: ${PROVIDER_IDS.join(', ')} (default: elevenlabs)
+  --agent-voice <v>    Voice name or id for the AVA
+  --caller-voice <v>   Voice name or id for the caller
   --human-voice <v>    Voice for a person who takes over after a hand-off
   --navigator-voice <v> Voice for the routing bot flow that answers before the AVA
-  --model <id>         ElevenLabs model (default: eleven_v4_turbo)
+  --model <id>         Engine model, where the engine has one
   --no-cache           Re-synthesize every line even if it is cached
   --dry-run            Report what would be synthesized and the cost, then stop
 
-Requires ELEVENLABS_API_KEY in the environment.
+The engine's API key is read from the OS keystore or its environment variable, and asked for
+once at the terminal when neither has it. See: node credentials.mjs status
 `;
 
 function parseArgs(argv) {
@@ -60,6 +64,7 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a === '--recording') out.recording = argv[++i];
     else if (a === '--out-dir') out.outDir = argv[++i];
+    else if (a === '--provider') out.provider = argv[++i];
     else if (a === '--agent-voice') out.agentVoice = argv[++i];
     else if (a === '--caller-voice') out.callerVoice = argv[++i];
     else if (a === '--human-voice') out.humanVoice = argv[++i];
@@ -77,138 +82,53 @@ function fail(msg, code = 1) {
   process.exit(code);
 }
 
-// ---------------------------------------------------------------- ElevenLabs
-
-async function el(apiKey, route, init = {}) {
-  const res = await fetch(`${API}${route}`, {
-    ...init,
-    headers: { 'xi-api-key': apiKey, ...(init.headers || {}) },
-  });
-  if (!res.ok) {
-    const body = await res.text().catch(() => '');
-    const err = new Error(`${res.status} ${res.statusText}${body ? ` — ${body.slice(0, 300)}` : ''}`);
-    err.status = res.status;
-    throw err;
-  }
-  return res;
-}
-
-/**
- * Accounts label voices as "Adam - Dominant, Firm" rather than plain "Adam", so match on the
- * leading name segment before falling back to a substring search. Facilitators type the short
- * name they see at the top of the ElevenLabs UI.
- */
-const shortName = (name) => String(name).split(/\s+[-–—]\s+/)[0].trim();
+// -------------------------------------------------------------- voice lookup
 
 function findVoice(list, wanted) {
   const w = String(wanted).toLowerCase().trim();
   return (
+    list.find((v) => v.id.toLowerCase() === w) ||
     list.find((v) => v.name.toLowerCase() === w) ||
-    list.find((v) => shortName(v.name).toLowerCase() === w) ||
     list.find((v) => v.name.toLowerCase().includes(w))
   );
 }
 
 /**
- * Pick a stand-in when the requested voice is not on this account. Two different-sounding
- * voices matter more than which two, so prefer a conversational voice of the expected gender
- * and fall back to any voice that is not already taken.
+ * Turn whatever the author wrote — a voice id, a name from the provider's console, or nothing at
+ * all — into a voice on this account.
+ *
+ * The catalog is fetched once and reused, because listing voices is a network call on every
+ * engine and most demos have four speakers at most. A name that matches nothing is only fatal
+ * when the author asked for it by name: a default that this particular account happens not to
+ * carry should not stop a render, but it must be reported, because the voice is part of the
+ * deliverable and a silent substitution is one nobody reviews.
  */
-function autoVoice(list, gender, taken) {
-  // `taken` is one id or several — two speakers sharing a voice would ruin the call.
-  const used = new Set([taken].flat().filter(Boolean));
-  const free = list.filter((v) => !used.has(v.voice_id));
-  return (
-    free.find((v) => v.labels?.gender === gender && v.labels?.use_case === 'conversational') ||
-    free.find((v) => v.labels?.gender === gender) ||
-    free[0]
-  );
-}
-
-/**
- * Accept either a voice id or a human-readable name, because facilitators pick voices in the
- * ElevenLabs UI where only names are visible.
- */
-async function resolveVoice(getKey, wanted, role, cache, { explicit, gender, taken }) {
-  if (/^[A-Za-z0-9]{20,}$/.test(wanted)) return { id: wanted, name: wanted };
+async function resolveVoice(provider, getCfg, wanted, role, cache, { explicit, persona, taken }) {
   if (cache.known[wanted]) return { id: cache.known[wanted], name: wanted };
 
-  if (!cache.list) {
-    const res = await el(getKey(), '/voices');
-    cache.list = (await res.json()).voices || [];
-  }
+  if (!cache.list) cache.list = await provider.listVoices(await getCfg());
 
-  let hit = findVoice(cache.list, wanted);
+  let hit = wanted ? findVoice(cache.list, wanted) : null;
 
   if (!hit && explicit) {
-    const names = cache.list.map((v) => shortName(v.name)).join(', ');
-    fail(`no ElevenLabs voice matching "${wanted}" for the ${role}.\n  Available: ${names || '(none)'}`);
+    const names = cache.list.slice(0, 40).map((v) => v.name).join(', ');
+    fail(`no ${provider.label} voice matching "${wanted}" for the ${role}.\n`
+      + `  Available: ${names || '(none)'}${cache.list.length > 40 ? ', …' : ''}\n`
+      + '  List them all: node pick-voices.mjs list --provider <id>');
   }
   if (!hit) {
-    // The built-in default is not on this account. Substituting beats failing, but say so
-    // loudly — the voice is part of the deliverable.
-    hit = autoVoice(cache.list, gender, taken);
-    if (!hit) fail(`this ElevenLabs account exposes no voices to use for the ${role}.`);
+    // Fall back to the best match for the persona rather than the first voice in the catalog,
+    // so an unconfigured demo still sounds deliberate.
+    [hit] = suggestVoices(cache.list, persona, { limit: 1, taken });
+    if (!hit) fail(`${provider.label} exposes no voice usable for the ${role}.`);
     console.log(
-      `  note: no voice named "${wanted}" on this account — using "${shortName(hit.name)}" for` +
-        ` the ${role}. Set voice.tts.${role}Voice in recording.json to choose deliberately.`
+      `  note: ${wanted ? `no voice named "${wanted}" here — ` : ''}using "${hit.name}" for the`
+      + ` ${role} (${hit.why}). Set voice.tts.${role}Voice to choose deliberately.`
     );
   }
 
-  cache.known[wanted] = hit.voice_id;
-  return { id: hit.voice_id, name: shortName(hit.name) };
-}
-
-/** Returns mono 16-bit PCM at SAMPLE_RATE. */
-async function speak(getKey, { text, voiceId, model, settings }) {
-  const apiKey = getKey();
-  const body = JSON.stringify({
-    text,
-    model_id: model,
-    voice_settings: {
-      stability: 0.45,
-      similarity_boost: 0.75,
-      style: 0.2,
-      use_speaker_boost: true,
-      ...settings,
-    },
-  });
-  const headers = { 'Content-Type': 'application/json' };
-
-  try {
-    const res = await el(apiKey, `/text-to-speech/${voiceId}?output_format=pcm_${SAMPLE_RATE}`, {
-      method: 'POST',
-      headers: { ...headers, Accept: 'audio/pcm' },
-      body,
-    });
-    return Buffer.from(await res.arrayBuffer());
-  } catch (err) {
-    // PCM output is gated on some plans; MP3 is always available and ffmpeg is already a
-    // prerequisite for encoding the video.
-    if (err.status !== 401 && err.status !== 403 && err.status !== 422) throw err;
-    const res = await el(apiKey, `/text-to-speech/${voiceId}?output_format=mp3_44100_128`, {
-      method: 'POST',
-      headers: { ...headers, Accept: 'audio/mpeg' },
-      body,
-    });
-    return mp3ToPcm(Buffer.from(await res.arrayBuffer()));
-  }
-}
-
-function mp3ToPcm(mp3) {
-  try {
-    return execFileSync(
-      'ffmpeg',
-      ['-hide_banner', '-loglevel', 'error', '-i', 'pipe:0',
-       '-f', 's16le', '-acodec', 'pcm_s16le', '-ac', '1', '-ar', String(SAMPLE_RATE), 'pipe:1'],
-      { input: mp3, maxBuffer: 1 << 28 }
-    );
-  } catch (err) {
-    fail(
-      'this ElevenLabs plan returned MP3 instead of PCM, and ffmpeg is not available to decode it.\n' +
-        `  Install ffmpeg, or upgrade the plan to allow PCM output. (${err.message.split('\n')[0]})`
-    );
-  }
+  if (wanted) cache.known[wanted] = hit.id;
+  return { id: hit.id, name: hit.name };
 }
 
 // ----------------------------------------------------------------- PCM utils
@@ -330,83 +250,129 @@ async function main() {
   const lineDir = path.join(outDir, 'lines');
   fs.mkdirSync(lineDir, { recursive: true });
 
-  const model = args.model || tts.model || 'eleven_v4_turbo';
-  const wantAgent = args.agentVoice || tts.agentVoice || 'Rachel';
-  const wantCaller = args.callerVoice || tts.callerVoice || 'Adam';
-  const wantHuman = args.humanVoice || tts.humanVoice || 'Charlotte';
-  const wantNavigator = args.navigatorVoice || tts.navigatorVoice || 'Daniel';
+  const providerId = args.provider || tts.provider || 'elevenlabs';
+  let provider;
+  try {
+    provider = getProvider(providerId);
+  } catch (err) {
+    fail(err.message, 64);
+  }
+  // Voice names and model ids belong to the engine that wrote them. When --provider points
+  // somewhere else, the recording's are for a different catalog entirely — carrying them over
+  // would fail as "no voice named Brian" on an engine that was never asked for Brian.
+  const recProvider = tts.provider || 'elevenlabs';
+  const sameEngine = providerId === recProvider;
+  const fromRec = sameEngine ? tts : {};
+  if (!sameEngine && (tts.agentVoice || tts.model)) {
+    console.log(`  note: the recording is configured for ${recProvider}; its voice and model`
+      + ` settings are ignored on ${providerId}.`);
+  }
+
+  const model = args.model || fromRec.model || provider.defaultModel;
+
+  // The old named defaults only ever existed on ElevenLabs. On any other engine a name like
+  // "Rachel" matches nothing, so leaving the want blank lets the persona pick instead of
+  // reporting a missing voice that was never asked for.
+  const legacy = providerId === 'elevenlabs';
+  const wantAgent = args.agentVoice || fromRec.agentVoice || (legacy ? 'Rachel' : null);
+  const wantCaller = args.callerVoice || fromRec.callerVoice || (legacy ? 'Adam' : null);
+  const wantHuman = args.humanVoice || fromRec.humanVoice || (legacy ? 'Charlotte' : null);
+  const wantNavigator = args.navigatorVoice || fromRec.navigatorVoice || (legacy ? 'Daniel' : null);
+
+  /**
+   * How each speaker should sound, for choosing a voice when the author has not named one.
+   * The genders are the long-standing defaults; an author overrides any of it per role under
+   * `voice.persona`, which is also what the suggester reads.
+   */
+  const personas = rec.voice?.persona || {};
+  const personaFor = (role, fallbackGender) => ({
+    gender: fallbackGender, ...(personas[role] || {}),
+  });
 
   const lines = linesFrom(rec);
   if (!lines.length) fail('the recording has no messages to speak', 66);
 
   const chars = lines.reduce((n, l) => n + l.text.length, 0);
   if (args.dryRun) {
-    console.log(`synth-call: ${lines.length} lines, ${chars} characters`);
-    const human = lines.some((l) => l.who === 'human') ? ` · live agent "${wantHuman}"` : '';
-    const nav = lines.some((l) => l.who === 'navigator') ? ` · navigator "${wantNavigator}"` : '';
-    console.log(`  voices  agent "${wantAgent}" · caller "${wantCaller}"${human}${nav} · model ${model}`);
+    const named = (w) => (w ? `"${w}"` : 'chosen from the persona');
+    console.log(`synth-call: ${lines.length} lines, ${chars} characters · ${provider.label}`);
+    const human = lines.some((l) => l.who === 'human') ? ` · live agent ${named(wantHuman)}` : '';
+    const nav = lines.some((l) => l.who === 'navigator') ? ` · navigator ${named(wantNavigator)}` : '';
+    console.log(`  voices  agent ${named(wantAgent)} · caller ${named(wantCaller)}${human}${nav}`
+      + `${model ? ` · model ${model}` : ''}`);
+    const { missing } = resolveConfig(providerId, { settings: tts });
+    if (missing.length) {
+      console.log(`  missing ${missing.map((m) => m.label).join(', ')}`
+        + ' — asked for at a terminal, otherwise store it with credentials.mjs set');
+    }
     console.log('  Cached lines are free; only changed text is re-synthesized.');
     return;
   }
 
-  // The key is only demanded at the moment we actually need to call the API. A re-run where
-  // every line is cached and the voice ids are already known costs nothing and needs no key.
-  let keySource = null;
-  const getKey = () => {
-    const { value, source } = resolveSecret('elevenlabs', 'ELEVENLABS_API_KEY');
-    if (!value) {
+  /**
+   * Credentials are only demanded at the moment the engine is actually needed: a re-run where
+   * every line is cached and the voice ids are already known costs nothing and asks for nothing.
+   * When something is missing we ask for it at the terminal and keep it in the OS keystore, and
+   * when there is no terminal to ask at we print the exact commands instead of hanging.
+   */
+  let config = null;
+  const getCfg = async () => {
+    if (config) return config;
+    const { cfg, missing } = resolveConfig(providerId, { settings: tts });
+    let resolved = cfg;
+    let stillMissing = missing;
+    if (missing.length) {
+      ({ cfg: resolved, stillMissing } = await promptForMissing(providerId, missing, cfg));
+    }
+    if (stillMissing.length) {
       fail(
-        'no ElevenLabs API key available, and this run needs to synthesize new speech.\n' +
-          '  Store it once, in the OS keystore.\n' +
-          '    node "<SkillDir>/scripts/credentials.mjs" set elevenlabs\n' +
-          '  Or set ELEVENLABS_API_KEY in the environment for a one-off.',
+        `${provider.label} needs ${stillMissing.map((m) => m.label).join(' and ')}, and this run `
+        + 'has new speech to synthesize.\n'
+        + `${credentialHelp(providerId)}\n`
+        + '  Then run this again. Already-synthesized lines stay cached.',
         78
       );
     }
-    if (!keySource) {
-      keySource = source;
-      console.log(`  key from      ${source}`);
-    }
-    return value;
+    config = resolved;
+    return config;
   };
 
-  const voicesFile = path.join(outDir, 'voices.json');
-  const cache = {
-    known: fs.existsSync(voicesFile) ? JSON.parse(fs.readFileSync(voicesFile, 'utf8')) : {},
+  // Voice ids are cached per engine: the same name means different things on different engines,
+  // and a stale id from another one would be sent to an API that has never heard of it. Demos
+  // built before this skill had more than one engine wrote the unsuffixed file, and that map is
+  // what lets a fully cached re-render finish without a key or a network call at all.
+  const voicesFile = path.join(outDir, `voices-${providerId}.json`);
+  const legacyVoicesFile = path.join(outDir, 'voices.json');
+  const readVoiceIds = () => {
+    for (const f of [voicesFile, ...(legacy ? [legacyVoicesFile] : [])]) {
+      if (fs.existsSync(f)) return JSON.parse(fs.readFileSync(f, 'utf8'));
+    }
+    return {};
   };
-  const agentExplicit = !!(args.agentVoice || tts.agentVoice);
-  const callerExplicit = !!(args.callerVoice || tts.callerVoice);
-  const agent = await resolveVoice(getKey, wantAgent, 'agent', cache, {
-    explicit: agentExplicit,
-    gender: 'female',
-  });
-  const caller = await resolveVoice(getKey, wantCaller, 'caller', cache, {
-    explicit: callerExplicit,
-    gender: 'male',
-    taken: agent.id,
-  });
+  const cache = { known: readVoiceIds() };
+  const pick = (role, wanted, explicit, fallbackGender, taken) => resolveVoice(
+    provider, getCfg, wanted, role, cache,
+    { explicit, persona: personaFor(role, fallbackGender), taken }
+  );
+
+  const agent = await pick('agent', wantAgent, !!(args.agentVoice || fromRec.agentVoice), 'female');
+  const caller = await pick('caller', wantCaller, !!(args.callerVoice || fromRec.callerVoice), 'male',
+    agent.id);
   // Only resolved when somebody actually takes over, so a contained call costs no extra lookup.
-  const needsHuman = lines.some((l) => l.who === 'human');
-  const human = needsHuman
-    ? await resolveVoice(getKey, wantHuman, 'human', cache, {
-      explicit: !!(args.humanVoice || tts.humanVoice),
-      gender: 'female',
-      taken: [agent.id, caller.id],
-    })
+  const human = lines.some((l) => l.who === 'human')
+    ? await pick('human', wantHuman, !!(args.humanVoice || fromRec.humanVoice), 'female',
+      [agent.id, caller.id])
     : null;
   // The routing flow is a different system from the AVA, so it gets a different voice — hearing
   // one voice throughout would hide the hand-over the Navigator step exists to show.
   const navigatorVoice = lines.some((l) => l.who === 'navigator')
-    ? await resolveVoice(getKey, wantNavigator, 'navigator', cache, {
-      explicit: !!(args.navigatorVoice || tts.navigatorVoice),
-      gender: 'male',
-      taken: [agent.id, caller.id, human && human.id],
-    })
+    ? await pick('navigator', wantNavigator, !!(args.navigatorVoice || fromRec.navigatorVoice), 'male',
+      [agent.id, caller.id, human && human.id])
     : null;
   fs.writeFileSync(voicesFile, `${JSON.stringify(cache.known, null, 2)}\n`);
-  console.log(`synth-call: agent "${agent.name}" · caller "${caller.name}"`
+  console.log(`synth-call: ${provider.label} · agent "${agent.name}" · caller "${caller.name}"`
     + `${human ? ` · live agent "${human.name}"` : ''}`
-    + `${navigatorVoice ? ` · navigator "${navigatorVoice.name}"` : ''} · ${model}`);
+    + `${navigatorVoice ? ` · navigator "${navigatorVoice.name}"` : ''}${model ? ` · ${model}` : ''}`);
 
   const parts = [];
   const segs = [];
@@ -418,12 +384,17 @@ async function main() {
     const voice = line.who === 'human' ? human
       : line.who === 'navigator' ? navigatorVoice
         : line.who === 'agent' ? agent : caller;
-    const settings = line.who === 'human' ? tts.humanSettings
-      : line.who === 'navigator' ? tts.navigatorSettings
-        : line.who === 'agent' ? tts.agentSettings : tts.callerSettings;
+    const settings = line.who === 'human' ? fromRec.humanSettings
+      : line.who === 'navigator' ? fromRec.navigatorSettings
+        : line.who === 'agent' ? fromRec.agentSettings : fromRec.callerSettings;
+    // ElevenLabs keeps the original key shape so every demo cached before this skill grew other
+    // engines still reads back; anything else is namespaced by engine. Voice ids do not collide
+    // across engines, but a cache that silently re-bills an existing demo would.
     const key = crypto
       .createHash('sha1')
-      .update(JSON.stringify([line.text, voice.id, model, settings || null]))
+      .update(JSON.stringify(providerId === 'elevenlabs'
+        ? [line.text, voice.id, model, settings || null]
+        : [providerId, line.text, voice.id, model, settings || null]))
       .digest('hex')
       .slice(0, 16);
     const cached = path.join(lineDir, `${key}.pcm`);
@@ -433,7 +404,10 @@ async function main() {
       pcm = fs.readFileSync(cached);
       reused += 1;
     } else {
-      pcm = await speak(getKey, { text: line.text, voiceId: voice.id, model, settings });
+      const audio = await provider.speak(await getCfg(), {
+        text: line.text, voiceId: voice.id, model, settings, sampleRate: SAMPLE_RATE,
+      });
+      pcm = toPcm(audio, SAMPLE_RATE);
       fs.writeFileSync(cached, pcm);
       spoken += 1;
     }

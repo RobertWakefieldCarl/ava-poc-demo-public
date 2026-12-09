@@ -23,7 +23,7 @@ Work in `axl-sessions/AXL-<customer>/poc-demo/voice-build/` and write the finish
 | | Transcript-driven (default) | Recorded call |
 |---|---|---|
 | Comes from | `recording.json` — the Cicero conversation from Step 3 | An audio or video file of a real call |
-| Speech | Synthesized with ElevenLabs | The real voices |
+| Speech | Synthesized by the chosen engine | The real voices |
 | Timing | Known exactly, because we generate it | Recovered with VAD + ASR |
 | Scene design | Auto-planned from use cases and tool calls, then hand-tuned | Hand-designed from the transcript |
 | Effort | Minutes, scripted | Hours, mostly manual |
@@ -57,7 +57,7 @@ finishes, `generate-demo.mjs --both` just works with no hand editing.
 
 ### Prerequisites
 
-- An ElevenLabs API key, stored once in the OS keystore
+- An API key for one of the six speech engines, stored once in the OS keystore
 - Playwright with Chromium, and ffmpeg on PATH
 
 ```bash
@@ -65,13 +65,17 @@ node "<SkillDir>/scripts/credentials.mjs" set elevenlabs   # prompts; input is h
 node "<SkillDir>/scripts/credentials.mjs" status           # shows a fingerprint, never the key
 ```
 
+ElevenLabs is the default. AWS Polly, Google Chirp 3 HD, Cartesia, Deepgram and Azure are
+selected with `voice.tts.provider` — see [speech-engines.md](speech-engines.md) for each one's
+credentials and for choosing voices.
+
 The key is read from stdin, so it stays out of shell history and the process list, and it is
 stored by the operating system — DPAPI on Windows, Keychain on macOS, libsecret on Linux — never
-in the skill folder, the session folder or `recording.json`. `ELEVENLABS_API_KEY` still overrides
-the keystore when it is set, which is what CI and one-off runs should use. `credentials.mjs clear`
-removes it.
+in the skill folder, the session folder or `recording.json`. Each engine's environment variable
+still overrides the keystore when it is set, which is what CI and one-off runs should use.
+`credentials.mjs clear` removes a stored key.
 
-Behind a TLS-intercepting corporate proxy, Node rejects the ElevenLabs certificate with
+Behind a TLS-intercepting corporate proxy, Node rejects the engine's certificate with
 `UNABLE_TO_GET_ISSUER_CERT_LOCALLY`. Trust the machine's certificate store instead of disabling
 verification:
 
@@ -79,7 +83,7 @@ verification:
 $env:NODE_OPTIONS = "--use-system-ca"
 ```
 
-`eleven_v4_turbo` (the default), `eleven_v4`, `eleven_v3`, `eleven_turbo_v2_5`, `eleven_turbo_v2`,
+On ElevenLabs, `eleven_v4_turbo` (the default), `eleven_v4`, `eleven_v3`, `eleven_turbo_v2_5`, `eleven_turbo_v2`,
 `eleven_flash_v2_5` and `eleven_multilingual_v2` all work, and all of them return `pcm_24000`, so
 the fast no-ffmpeg audio path is the normal one. A key restricted from `/v1/models` is fine — the
 model id is sent directly, and an id that does not exist fails loudly with `model_not_found`.
@@ -91,10 +95,11 @@ model id is sent directly, and an id that does not exist fails loudly with `mode
 | `--dry-run` | Reports line and character counts before spending any credits |
 | `--contact-sheet` | Renders one frame per scene into `review/` and stops. **Always do this first.** |
 | `--format 16x9` | Landscape instead of the default vertical |
-| `--agent-voice`, `--caller-voice` | ElevenLabs voice name or id for each speaker |
+| `--agent-voice`, `--caller-voice` | Voice name or id for each speaker |
+| `--provider` | Speak with a different engine — see [speech-engines.md](speech-engines.md) |
 | `--replan` | Rebuild `scenes.json`, discarding hand edits |
 
-Every synthesized line is cached in `voice-build/lines/` keyed by its text, voice and model, so
+Every synthesized line is cached in `voice-build/lines/` keyed by its engine, text, voice and model, so
 re-running after editing one reply only re-synthesizes that reply. A re-run where nothing changed
 costs nothing and does not even need the API key.
 
@@ -131,6 +136,7 @@ Set these under `voice.tts` in `recording.json` (all optional):
   "format": "9x16",
   "callerName": "Member",
   "tts": {
+    "provider": "elevenlabs",
     "agentVoice": "Rachel",
     "callerVoice": "Adam",
     "model": "eleven_v4_turbo",
@@ -139,12 +145,14 @@ Set these under `voice.tts` in `recording.json` (all optional):
 }
 ```
 
-Voices accept either an ElevenLabs voice id or a name as shown in the ElevenLabs UI; resolved ids
-are cached in `voice-build/voices.json`. Accounts usually label voices as
+Voices accept either the engine's own voice id or a name as shown in its console; resolved ids
+are cached per engine in `voice-build/voices-<provider>.json`. ElevenLabs labels voices as
 `Adam - Dominant, Firm`, so the short leading name is enough. **Name a voice explicitly** — if you
 do and it is missing, the run stops and lists what the account has; if you leave it to the default
-and that voice is absent, the skill substitutes a conversational voice of the expected gender and
-prints which one it picked, which is convenient but not a choice you want made for a deliverable. Pick an agent voice that matches the one the real AVA uses
+and that voice is absent, the skill substitutes the best match for the speaker's persona and
+prints which one it picked, which is convenient but not a choice you want made for a deliverable.
+`pick-voices.mjs suggest` is the way to choose deliberately; see
+[speech-engines.md](speech-engines.md). Pick an agent voice that matches the one the real AVA uses
 in production — if [ava-voice-humanizer](../../ava-voice-humanizer/SKILL.md) defined a Voice
 Persona for this AVA, use that voice here so the demo sounds like the deployed agent.
 

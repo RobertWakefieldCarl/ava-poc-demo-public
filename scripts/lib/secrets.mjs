@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import readline from 'node:readline';
 import { spawnSync } from 'node:child_process';
 
 const SERVICE = 'ava-poc-demo';
@@ -183,6 +184,46 @@ export function resolveSecret(name, envVar) {
   if (fromEnv && fromEnv.trim()) return { value: fromEnv.trim(), source: envVar };
   const stored = getSecret(name);
   return stored ? { value: stored, source: backendName() } : { value: null, source: null };
+}
+
+// --------------------------------------------------------------- asking for one
+
+// Piped stdin can only be drained once, but a caller may ask twice (a passphrase and its
+// confirmation). Buffer the whole stream on the first read and hand out one line per call after.
+let pipedLines = null;
+
+async function drainStdin() {
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  return Buffer.concat(chunks).toString('utf8').split(/\r?\n/);
+}
+
+/**
+ * Read one secret from stdin, echoing nothing when a terminal is attached so the key never
+ * reaches the screen or a scrollback buffer. Falls back to reading piped input, which is how a
+ * password manager or a scripted install supplies it.
+ */
+export async function readSecretLine(prompt) {
+  if (!process.stdin.isTTY) {
+    if (!pipedLines) pipedLines = await drainStdin();
+    return (pipedLines.shift() ?? '').trim();
+  }
+
+  return new Promise((resolve) => {
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: true });
+    const onData = () => {
+      readline.clearLine(process.stdout, 0);
+      readline.cursorTo(process.stdout, 0);
+      process.stdout.write(prompt);
+    };
+    process.stdin.on('data', onData);
+    rl.question(prompt, (answer) => {
+      process.stdin.off('data', onData);
+      rl.close();
+      process.stdout.write('\n');
+      resolve(answer.trim());
+    });
+  });
 }
 
 // ------------------------------------------------- sealed keys for distribution

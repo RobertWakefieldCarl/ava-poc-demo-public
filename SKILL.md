@@ -9,7 +9,7 @@ description: >-
   walkthrough of an AVA built with the ava-* and axl-* skills.
 disable-model-invocation: true
 metadata:
-  version: "1.0.0"
+  version: "1.1.0"
   author: "Stern (custom)"
 compatibility: >-
   Node.js 22+. Playwright (for the customer page capture). user-ava-harness MCP for the
@@ -72,6 +72,7 @@ travel with its `assets/` folder (or as `demo.zip`).
 | Capture troubleshooting, manual branding overrides | [references/branding-capture.md](references/branding-capture.md) |
 | Building the call video from call audio | [references/voice-video.md](references/voice-video.md) |
 | Showing a Navigator routing the caller in | [references/navigator.md](references/navigator.md) |
+| Choosing a speech engine and its voices | [references/speech-engines.md](references/speech-engines.md) |
 | Sharing the skill and its API key with a team | [references/distributing.md](references/distributing.md) |
 | `recording.json` shape | [assets/recording-template.json](assets/recording-template.json) |
 
@@ -80,11 +81,13 @@ travel with its `assets/` folder (or as `demo.zip`).
 | `scripts/capture-customer-page.mjs` | Step 1 — backdrop, logo, brand colors |
 | `scripts/build-voice-video.mjs` | Step 4v — transcript → call MP4, wired into the recording |
 | `scripts/voice/*.mjs` | The three stages behind it: synth, plan, render |
+| `scripts/voice/pick-voices.mjs` | Step 4v — compare engines, list voices, suggest from persona |
+| `scripts/lib/tts.mjs` | The speech engines, behind one interface |
 | `scripts/generate-demo.mjs` | Step 5 — `demo.html` + `transcript.md`, then auto-zips the folder |
 | `scripts/verify-demo.mjs` | Step 6 — play it in a browser, assert, screenshot |
 | `scripts/package-demo.mjs` | Step 7 — refresh `demo.zip` so it includes `review/` |
 | `scripts/lib/zip-demo.mjs` | Shared packaging used by both of the above |
-| `scripts/credentials.mjs` | API keys in the OS keystore — `set`, `status`, `bootstrap`, `seal` |
+| `scripts/credentials.mjs` | Engine API keys in the OS keystore — `set`, `status`, `bootstrap`, `seal` |
 
 ## Workflow
 
@@ -134,8 +137,8 @@ Resolve, in this order:
    `--voice`). Do not ask which they want, and do not narrow the scope because voice looks
    expensive — the call video is built from the Step 3 transcript, so it needs no call recording
    and no extra conversation. Narrow to `--digital` only when the facilitator says so, or when
-   Step 4v genuinely cannot run (no ElevenLabs key, no ffmpeg) — in which case say which
-   prerequisite is missing rather than silently dropping the channel.
+   Step 4v genuinely cannot run (no speech-engine key and no way to get one, no ffmpeg) — in
+   which case say which prerequisite is missing rather than silently dropping the channel.
 3d. **Navigator** — in production most AVAs sit behind an Architect bot flow that answers the
    published number, classifies the caller's intent and routes them on. **Ask the facilitator
    whether to show that step**, because it is the difference between "we built an assistant" and
@@ -285,8 +288,8 @@ Only for `--voice` and `--both`. Produces a branded MP4 that visualizes what the
 captions, status chips, action cards, a capability banner, and a recap/outcome/CTA ending.
 
 By default the video is built **from the Step 3 transcript** — the same Cicero conversation the web
-chat uses, so both channels tell one story. The speech is synthesized with ElevenLabs, the scenes
-are inferred from the use cases and tool calls, and the finished MP4 is wired back into
+chat uses, so both channels tell one story. The speech is synthesized by the chosen engine, the
+scenes are inferred from the use cases and tool calls, and the finished MP4 is wired back into
 `recording.json` automatically.
 
 ```bash
@@ -298,18 +301,54 @@ node "<SkillDir>/scripts/build-voice-video.mjs" \
   --recording "axl-sessions/AXL-<customer>/poc-demo/recording.json"
 ```
 
-Needs an ElevenLabs API key, Playwright and ffmpeg — and behind a TLS-intercepting corporate
-proxy, `NODE_OPTIONS=--use-system-ca`. Store the key once in the OS keystore; it is never written
-into the skill or the session folder:
+Needs Playwright, ffmpeg and a speech engine — and behind a TLS-intercepting corporate proxy,
+`NODE_OPTIONS=--use-system-ca`.
+
+**Choosing the engine and the voices is Step 4v's one conversation with the facilitator.** Do it
+before synthesizing, because re-recording the voices costs credits a second time:
 
 ```bash
-node "<SkillDir>/scripts/credentials.mjs" set elevenlabs
+node "<SkillDir>/scripts/voice/pick-voices.mjs" engines      # what is available and configured
+node "<SkillDir>/scripts/voice/pick-voices.mjs" suggest \
+  --recording "axl-sessions/AXL-<customer>/poc-demo/recording.json"
 ```
 
-Set `voice.tts.agentVoice` and `callerVoice` rather than relying on
-the defaults; voice names vary by account. Use `--dry-run` to see the line and character
-count before spending credits; synthesized lines are cached per line, so re-running after an edit
-only re-speaks what changed. Work lands in `poc-demo/voice-build/`, the MP4 in `poc-demo/assets/`.
+| Engine | `voice.tts.provider` | Credential |
+|--------|----------------------|------------|
+| ElevenLabs (default) | `elevenlabs` | `elevenlabs` |
+| AWS Polly generative | `aws` | `aws-access-key-id`, `aws-secret-access-key`, plus a region |
+| Google Cloud TTS, Chirp 3 HD | `google` | `google-tts` |
+| Cartesia Sonic | `cartesia` | `cartesia` |
+| Deepgram Aura | `deepgram` | `deepgram` |
+| Microsoft Azure Speech, DragonHD | `azure` | `azure-speech`, plus a region |
+
+Ask which engine to use when the facilitator has a preference or a procurement constraint;
+otherwise stay on the default rather than making it a question. **If the engine's key is not
+stored, ask the facilitator for it** and store it once — it goes into the OS keystore, never into
+the skill or the session folder:
+
+```bash
+node "<SkillDir>/scripts/credentials.mjs" set <name>     # names: credentials.mjs status
+```
+
+The scripts also prompt for a missing key when they are run at a terminal, and print the exact
+command when they are not. Never put a key in a recording, a command line, or chat.
+
+Then agree the voices. `suggest` ranks each engine's catalog against the persona for every
+speaker the call actually has, and shows the voice the recording already asks for so the choice
+is "change it or keep it". Put the agreed names in `voice.tts`, and describe the speaker under
+`voice.persona` when you want the suggestion to improve rather than naming a voice outright:
+
+```json
+"voice": {
+  "tts": { "provider": "elevenlabs", "agentVoice": "Brian", "callerVoice": "Jessica" },
+  "persona": { "agent": { "gender": "male", "locale": "american", "style": "warm, calm" } }
+}
+```
+
+Use `--dry-run` to see the line and character count before spending credits; synthesized lines
+are cached per line, so re-running after an edit only re-speaks what changed. Work lands in
+`poc-demo/voice-build/`, the MP4 in `poc-demo/assets/`.
 
 Agree the aspect ratio and the agent's voice with the facilitator before starting, and **read
 `voice-build/scenes.json`** — it is the editorial layer, inferred but meant to be tuned. Re-run
@@ -452,6 +491,10 @@ the page can sit on screen while the presenter talks.
   stops working the next time the generator changes, and the next person will not know it existed.
 - **Mock data only.** Never put real customer records, live account numbers, or PII in a recording.
   The footer and transcript both state the data is for demonstration.
+- **A key belongs in the keystore and nowhere else.** When an engine's key is missing, ask the
+  facilitator for it and store it with `credentials.mjs set`. Never write one into
+  `recording.json`, a command line, a script, or the chat — a command line is visible in the
+  process list and a recording is a file you are about to hand to a customer.
 - **Mask real call audio unless told otherwise.** A recorded phone call carries real voices and real
   details. Default to masking names, numbers and identifiers, and say that you did — see
   [voice-video.md](references/voice-video.md) §5.4.

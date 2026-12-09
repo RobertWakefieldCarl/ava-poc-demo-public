@@ -26,8 +26,9 @@ Usage: node build-voice-video.mjs --recording <recording.json> [options]
 
   --recording <file>    The demo recording (required)
   --format <9x16|16x9>  Aspect ratio (default: from recording.voice.format, else 9x16)
-  --agent-voice <v>     ElevenLabs voice name or id for the AVA
-  --caller-voice <v>    ElevenLabs voice name or id for the caller
+  --provider <id>       Speech engine (default: recording.voice.tts.provider, else elevenlabs)
+  --agent-voice <v>     Voice name or id for the AVA
+  --caller-voice <v>    Voice name or id for the caller
   --replan              Rebuild scenes.json, discarding hand edits
   --contact-sheet       Stop after sample frames so you can check the layout
   --estimate            Project the finished size and stop, without rendering
@@ -38,7 +39,7 @@ Usage: node build-voice-video.mjs --recording <recording.json> [options]
   --sync-only           Refresh recording.json's voice block from the existing
                         build artifacts, without re-running any stage
 
-Requires ELEVENLABS_API_KEY, Playwright (Chromium) and ffmpeg.
+Requires a speech-engine API key (see credentials.mjs status), Playwright (Chromium) and ffmpeg.
 `;
 
 function parseArgs(argv) {
@@ -47,6 +48,7 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a === '--recording') out.recording = argv[++i];
     else if (a === '--format') out.format = argv[++i];
+    else if (a === '--provider') out.provider = argv[++i];
     else if (a === '--agent-voice') out.agentVoice = argv[++i];
     else if (a === '--caller-voice') out.callerVoice = argv[++i];
     else if (a === '--replan') out.replan = true;
@@ -111,6 +113,7 @@ function main() {
   }
 
   const synthArgs = ['--recording', recPath];
+  if (args.provider) synthArgs.push('--provider', args.provider);
   if (args.agentVoice) synthArgs.push('--agent-voice', args.agentVoice);
   if (args.callerVoice) synthArgs.push('--caller-voice', args.callerVoice);
   if (args.dryRun) synthArgs.push('--dry-run');
