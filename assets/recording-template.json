@@ -4,7 +4,8 @@
     "page.jpg by default. ava.channel is load-bearing: it drives the transcript's channel line,",
     "the page header and the widget defaults, so a voice AVA is never called web chat. Set it to",
     "'voice', 'chat' or 'messaging'. Omit the whole widget block to accept the channel's defaults.",
-    "Omit disclaimer unless the default wording doesn't fit the data this demo shows."
+    "Omit disclaimer unless the default wording doesn't fit the data this demo shows, and",
+    "dataLabel unless the header pill should read something other than 'Mock data'."
   ],
   "customer": {
     "name": "Acme Dental",

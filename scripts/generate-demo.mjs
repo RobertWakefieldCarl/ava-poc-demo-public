@@ -256,6 +256,8 @@ function normalize(rec, baseDir, args) {
     disclaimer:
       (Array.isArray(rec.disclaimer) ? rec.disclaimer.join(' ') : rec.disclaimer) ||
       DEFAULT_DISCLAIMER,
+    // A demo recorded against a vendor sandbox rather than mock Data Actions says so in the header.
+    dataLabel: rec.dataLabel || 'Mock data',
     widget: {
       title: widget.title || `${customer.name || 'Customer'} Support`,
       subtitle: widget.subtitle || copy.subtitle,
@@ -1074,7 +1076,7 @@ function buildHtml(d, mode) {
     <span class="pill">Proof of concept</span>
     <span class="pill">${esc(channelLabel)}</span>
     ${mode !== 'voice' ? `<span class="pill">${d.useCases.length} use case${d.useCases.length === 1 ? '' : 's'}</span>` : ''}
-    <span class="pill">Mock data</span>
+    <span class="pill">${esc(d.dataLabel)}</span>
     ${d.avas.length > 1 || !d.ava.version ? '' : `<span class="pill">v${esc(d.ava.version)}</span>`}
     ${esc(headerLine)}
   </div>

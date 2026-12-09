@@ -9,7 +9,7 @@ description: >-
   walkthrough of an AVA built with the ava-* and axl-* skills.
 disable-model-invocation: true
 metadata:
-  version: "1.2.0"
+  version: "1.2.1"
   author: "Stern (custom)"
 compatibility: >-
   Node.js 22+. Playwright (for the customer page capture). user-ava-harness MCP for the
@@ -238,7 +238,10 @@ described as web chat. Override any of those in `widget` when the customer uses 
 for their own phone line.
 
 Set `disclaimer` when the default ("every name, reference number and record ... is demonstration
-data") doesn't name the kind of data this demo actually shows.
+data") doesn't name the kind of data this demo actually shows. Set `dataLabel` alongside it when
+the header pill should say something other than "Mock data" — a demo recorded against a vendor
+sandbox rather than mock Data Actions says so. It is a label, not a licence: the recording still
+contains no real customer records.
 
 Give each use case 2–4 `mockData` rows — these show in the demo's side rail while that chapter plays
 and make it obvious which demo values are in use.
