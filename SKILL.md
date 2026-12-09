@@ -9,7 +9,7 @@ description: >-
   walkthrough of an AVA built with the ava-* and axl-* skills.
 disable-model-invocation: true
 metadata:
-  version: "1.1.0"
+  version: "1.2.0"
   author: "Stern (custom)"
 compatibility: >-
   Node.js 22+. Playwright (for the customer page capture). user-ava-harness MCP for the

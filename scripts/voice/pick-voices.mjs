@@ -20,7 +20,7 @@
 import fs from 'node:fs';
 import {
   PROVIDERS, PROVIDER_IDS, getProvider, requirements, resolveConfig, promptForMissing,
-  credentialHelp, suggestVoices,
+  credentialHelp, suggestVoices, callLanguage,
 } from '../lib/tts.mjs';
 
 const USAGE = `
@@ -35,6 +35,7 @@ Options
                      or voice.tts.provider when --recording is given)
   --recording <file> The demo recording — supplies the persona, speakers and provider
   --gender <g>       Filter or bias: female, male
+  --locale <tag>     Language and accent, e.g. en-GB (default: the call's language)
   --style <words>    Free text matched against what the engine publishes, e.g. "warm British"
   --limit <n>        Suggestions per speaker (default 3)
   --grep <text>      list only: substring match on the voice name
@@ -47,6 +48,7 @@ function parseArgs(argv) {
     if (a === '--provider') out.provider = argv[++i];
     else if (a === '--recording') out.recording = argv[++i];
     else if (a === '--gender') out.gender = argv[++i];
+    else if (a === '--locale') out.locale = argv[++i];
     else if (a === '--style') out.style = argv[++i];
     else if (a === '--limit') out.limit = Number(argv[++i]) || 3;
     else if (a === '--grep') out.grep = argv[++i];
@@ -145,6 +147,7 @@ async function main() {
   if (!rec) fail('suggest needs --recording to know who is speaking', 64);
 
   const personas = rec.voice?.persona || {};
+  const language = callLanguage(rec);
   const roles = speakersIn(rec);
   console.log(`${provider.label}: suggestions for ${roles.length} speaker`
     + `${roles.length === 1 ? '' : 's'} in this call`);
@@ -165,9 +168,10 @@ async function main() {
       // than a built-in default — offering female alternatives for an agent currently voiced by
       // a man is not offering alternatives at all. An explicit persona still wins over both.
       gender: current?.gender || DEFAULT_GENDER[role],
-      ...(current?.locale ? { locale: current.locale } : {}),
+      locale: current?.locale || language,
       ...(personas[role] || {}),
       ...(args.gender ? { gender: args.gender } : {}),
+      ...(args.locale ? { locale: args.locale } : {}),
       ...(args.style ? { style: args.style } : {}),
     };
 

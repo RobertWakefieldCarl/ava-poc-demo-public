@@ -9,7 +9,7 @@ choice is about procurement, accent coverage and how the voices sound, not about
 | `elevenlabs` *(default)* | ElevenLabs | `elevenlabs` | Most expressive. The only one that acts on the inline delivery tags an AVA may emit. |
 | `aws` | Amazon Polly, generative engine | `aws-access-key-id`, `aws-secret-access-key` | Also needs a region. Signed with SigV4; no AWS SDK is installed. |
 | `google` | Google Cloud TTS, Chirp 3 HD | `google-tts` | A plain API key with the Text-to-Speech API enabled. Only Chirp voices are offered. |
-| `cartesia` | Cartesia Sonic | `cartesia` | Raw PCM straight out, so no ffmpeg decode step. |
+| `cartesia` | Cartesia Sonic 3 | `cartesia` | Raw PCM straight out, so no ffmpeg decode step. Cartesia sunsets model ids and rejects the retired ones, so `sonic-3` is named explicitly rather than tracking `latest`. |
 | `deepgram` | Deepgram Aura | `deepgram` | The voice *is* the model, so there is no separate model to set. |
 | `azure` | Microsoft Azure Speech | `azure-speech` | Also needs a region. DragonHD voices are the generative tier. |
 
@@ -65,8 +65,18 @@ asks for, and keeps each pick out of the next speaker's shortlist so two speaker
 sharing a voice.
 
 Ranking is a score, not a filter, because what each engine publishes about its voices varies
-enormously. Gender is the hard constraint; an accent mismatch is penalised; a voice the engine
-describes as conversational is preferred, since this is always a phone call.
+enormously. Gender is the hard constraint. The wrong language is close to disqualifying and the
+wrong accent is a penalty, which matters because the engines disagree about how much of a locale
+they publish — Deepgram says `en` where Google says `en-US`, and ElevenLabs gives an accent word
+like `american` instead of a tag. A voice the engine describes as conversational is preferred,
+since this is always a phone call, and where an engine has generations the current one leads the
+shortlist: Chirp 3 HD ahead of Chirp HD, Aura 2 ahead of Aura.
+
+The call is assumed to be in `en-US`. If it is not, say so once and every shortlist follows:
+
+```json
+"voice": { "tts": { "language": "fr-FR" } }
+```
 
 ### Persona
 
@@ -110,9 +120,15 @@ loudly which voice it used, because a silent substitution is one nobody reviews.
 
 ## 4. Switching engines on an existing demo
 
-Set `voice.tts.provider`, clear the per-role voices unless you know the names exist on the new
-engine, and re-run. Synthesized lines are cached per engine, so moving to a new engine re-speaks
+Set `voice.tts.provider` and re-run. Per-role voices and the model id are read only when the
+recording's engine is the one being used, so a rendering on another engine ignores them and
+chooses from the persona rather than failing on a name that engine has never heard of — it says
+so when it does. Synthesized lines are cached per engine, so moving to a new engine re-speaks
 every line and moving back costs nothing. Run `--dry-run` first to see the character count.
+
+Whichever voices an engine ends up choosing are written to `voices-<provider>.json` beside the
+build and reused afterwards, so a demo keeps the cast it shipped with even as the engine's
+catalog changes. Delete that file to re-cast.
 
 Timings change with the engine — a different voice takes a different time to say the same
 sentence — so the scene plan shifts with it. Hand-tuned edits in `scenes.json` survive (the

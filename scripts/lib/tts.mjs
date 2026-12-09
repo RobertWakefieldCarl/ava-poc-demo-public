@@ -213,6 +213,9 @@ const google = {
         gender: gender(v.ssmlGender),
         style: /Chirp3/i.test(v.name) ? 'Chirp 3 HD' : 'Chirp',
         locale: (v.languageCodes || [])[0] || null,
+        // Chirp 3 HD is the tier this engine is listed under; the earlier Chirp voices stay
+        // reachable by name but should not head a shortlist.
+        preferred: /Chirp3/i.test(v.name),
       }));
   },
 
@@ -237,7 +240,9 @@ const cartesia = {
   blurb: 'Low-latency Sonic voices, raw PCM straight out.',
   secrets: [{ name: 'cartesia', env: 'CARTESIA_API_KEY', label: 'Cartesia API key' }],
   options: [],
-  defaultModel: 'sonic-2',
+  // Cartesia sunsets model ids and rejects the old ones outright, so this names a generation
+  // rather than "latest" — a demo re-rendered next year should sound like the one shipped today.
+  defaultModel: 'sonic-3',
   apiVersion: '2024-11-13',
 
   headers(cfg) {
@@ -296,6 +301,9 @@ const deepgram = {
         gender: gender(tags.join(' ')),
         style: tags.join(', '),
         locale: (m.languages || [])[0] || null,
+        // Aura 2 is the current generation; the originals answer to their names but should not
+        // head a shortlist.
+        preferred: /aura-2/.test(m.canonical_name || ''),
       };
     });
   },
@@ -455,6 +463,67 @@ export function credentialHelp(id) {
  * "calm", "British") are matched against whatever free text the provider publishes, which varies
  * enormously between engines and is why this ranks rather than filters.
  */
+const TAG = /^[a-z]{2,3}(-[a-z0-9]+)?$/;
+
+/**
+ * What language the call is in, which is what keeps a shortlist in the right one: without it a
+ * Japanese voice whose description happens to say "conversational" outranks an English voice that
+ * does not, and the engine will happily read English text with it.
+ */
+export function callLanguage(rec = {}) {
+  return rec.voice?.tts?.language || rec.voice?.language || rec.language || 'en-US';
+}
+
+/**
+ * ElevenLabs describes a voice by its accent — "american", "quebec" — where Google and Deepgram
+ * use a language tag. Mapping the common accents onto tags lets one persona be scored against
+ * either kind of catalog; an unmapped accent is left alone and compared as a word.
+ */
+const ACCENT_TAG = {
+  american: 'en-us',
+  british: 'en-gb',
+  english: 'en-gb',
+  australian: 'en-au',
+  canadian: 'en-ca',
+  irish: 'en-ie',
+  scottish: 'en-gb',
+  indian: 'en-in',
+  nigerian: 'en-ng',
+  'new zealand': 'en-nz',
+  'south african': 'en-za',
+  quebec: 'fr-ca',
+  french: 'fr-fr',
+  german: 'de-de',
+  italian: 'it-it',
+  brazilian: 'pt-br',
+  'beijing mandarin': 'cmn-cn',
+};
+
+function normalizeLocale(value) {
+  const v = String(value).trim().toLowerCase().replace(/_/g, '-');
+  return ACCENT_TAG[v] || v;
+}
+
+/**
+ * How well two locale tags match, language and region weighed separately. The engines disagree
+ * about how much of a tag to publish — Deepgram says "en" where Google says "en-US" — so a plain
+ * prefix test scores every English voice the same as a Spanish one against a persona asking for
+ * en-US, which is how a Spanish voice came to be offered for an American caller. The wrong
+ * language is disqualifying; the wrong region is only an accent.
+ */
+function localeScore(want, have) {
+  const w = normalizeLocale(want);
+  const h = normalizeLocale(have);
+  // An accent nobody has mapped to a language tag can still be compared to an identical one.
+  if (!TAG.test(w) || !TAG.test(h)) return w === h ? 2 : -2;
+
+  const [wantLang, wantRegion] = w.split('-');
+  const [haveLang, haveRegion] = h.split('-');
+  if (wantLang !== haveLang) return -4;
+  if (!wantRegion || !haveRegion) return 1;
+  return wantRegion === haveRegion ? 2 : -1;
+}
+
 export function scoreVoice(voice, persona = {}) {
   const want = {
     gender: persona.gender ? String(persona.gender).toLowerCase() : null,
@@ -465,12 +534,12 @@ export function scoreVoice(voice, persona = {}) {
 
   let score = 0;
   if (want.gender && voice.gender === want.gender) score += 3;
+  // An engine may flag the tier it would rather be judged on.
+  if (voice.preferred) score += 2;
   // A wrong accent is heard as a different person, so a mismatch is penalised rather than merely
   // unrewarded: otherwise any conversational voice outranks a same-accent one and the shortlist
   // offers a Mandarin voice as the alternative to a British one.
-  if (want.locale && voice.locale) {
-    score += String(voice.locale).toLowerCase().startsWith(want.locale) ? 2 : -2;
-  }
+  if (want.locale && voice.locale) score += localeScore(want.locale, String(voice.locale).toLowerCase());
 
   const haystack = `${voice.name} ${voice.style || ''} ${voice.locale || ''}`.toLowerCase();
   for (const w of want.words) if (w.length > 2 && haystack.includes(w)) score += 2;

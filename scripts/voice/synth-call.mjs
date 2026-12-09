@@ -26,7 +26,7 @@ import crypto from 'node:crypto';
 import { stripVoiceTags } from '../lib/voice-tags.mjs';
 import {
   getProvider, PROVIDER_IDS, resolveConfig, promptForMissing, credentialHelp,
-  suggestVoices, toPcm, DEFAULT_SAMPLE_RATE,
+  suggestVoices, toPcm, callLanguage, DEFAULT_SAMPLE_RATE,
 } from '../lib/tts.mjs';
 
 const SAMPLE_RATE = DEFAULT_SAMPLE_RATE;
@@ -104,7 +104,13 @@ function findVoice(list, wanted) {
  * deliverable and a silent substitution is one nobody reviews.
  */
 async function resolveVoice(provider, getCfg, wanted, role, cache, { explicit, persona, taken }) {
-  if (cache.known[wanted]) return { id: cache.known[wanted], name: wanted };
+  // A voice nobody named still has to be remembered, or a persona-chosen cast is re-picked from
+  // the network on every render — and could drift as the engine's catalog changes under a demo
+  // that is supposed to sound the same tomorrow. Role keys are prefixed so they cannot collide
+  // with a voice name, and carry the name because there is no name to recover them from.
+  const key = wanted || `#${role}`;
+  const seen = cache.known[key];
+  if (seen) return typeof seen === 'string' ? { id: seen, name: wanted } : seen;
 
   if (!cache.list) cache.list = await provider.listVoices(await getCfg());
 
@@ -127,7 +133,8 @@ async function resolveVoice(provider, getCfg, wanted, role, cache, { explicit, p
     );
   }
 
-  if (wanted) cache.known[wanted] = hit.id;
+  // Keep the long-standing shape for a named voice so an existing voices.json still reads back.
+  cache.known[key] = wanted ? hit.id : { id: hit.id, name: hit.name };
   return { id: hit.id, name: hit.name };
 }
 
@@ -286,7 +293,7 @@ async function main() {
    */
   const personas = rec.voice?.persona || {};
   const personaFor = (role, fallbackGender) => ({
-    gender: fallbackGender, ...(personas[role] || {}),
+    gender: fallbackGender, locale: callLanguage(rec), ...(personas[role] || {}),
   });
 
   const lines = linesFrom(rec);
