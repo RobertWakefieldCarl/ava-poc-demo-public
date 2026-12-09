@@ -185,7 +185,8 @@ const manifest = {
   version: VERSION,
   description:
     'Records a conversation against a published AVA and renders it as a branded customer demo '
-    + 'page and a narrated call video. Voice channel requires your own ElevenLabs API key.',
+    + 'page and a narrated call video. Voice channel requires your own text-to-speech key — '
+    + 'ElevenLabs, AWS, Google, Cartesia, Deepgram or Azure.',
   author: 'Stern (custom)',
   license: 'Internal redistribution; not an official Genesys release.',
   requires: {
@@ -195,7 +196,7 @@ const manifest = {
       'Node.js 22+',
       'Playwright with Chromium',
       'ffmpeg on PATH (voice channel)',
-      'ElevenLabs API key, supplied by the consumer (voice channel)',
+      'A speech-engine API key, supplied by the consumer (voice channel)',
     ],
     optional: ['ava-navigator', 'ava-critique', 'ava-evaluate', 'axl-takehome'],
   },
